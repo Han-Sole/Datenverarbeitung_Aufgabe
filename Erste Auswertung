@@ -1,0 +1,249 @@
+import numpy as np
+import matplotlib.pyplot as plt
+from pathlib import Path
+
+try:
+    from tkinter import Tk, filedialog
+    HAS_TKINTER = True
+except ImportError:
+    HAS_TKINTER = False
+
+def select_csv_file():
+    if HAS_TKINTER:
+        root = Tk()
+        root.withdraw()
+        root.attributes('-topmost', True)
+        file_path = filedialog.askopenfilename(
+            title="CSV-Datei auswählen",
+            filetypes=[("CSV-Dateien", "*.csv"), ("Alle Dateien", "*.*")]
+        )
+        root.destroy()
+        if file_path:
+            return Path(file_path)
+
+    path = input("Pfad zur CSV-Datei eingeben: ").strip().strip('"')
+    return Path(path) if path else None
+
+def detect_delimiter(file_path, sample_lines=5):
+    with open(file_path, 'r', encoding='utf-8') as f:
+        lines = [f.readline() for _ in range(sample_lines)]
+    comma = sum(l.count(',') for l in lines)
+    semi = sum(l.count(';') for l in lines)
+    tab = sum(l.count('\t') for l in lines)
+    if semi > comma and semi > tab:
+        return ';'
+    if tab > comma:
+        return '\t'
+    return ','
+
+def load_csv_robust(file_path, skip_header=1):
+    delimiter = detect_delimiter(file_path)
+    print(f"Erkanntes Trennzeichen: '{delimiter}'")
+
+    print("\n--- Erste Zeilen der Datei ---")
+    with open(file_path, 'r', encoding='utf-8') as f:
+        for i, line in enumerate(f):
+            if i >= 8:
+                break
+            print(f"{i+1:2d}: {line.rstrip()}")
+    print("------------------------------\n")
+
+    rows = []
+    with open(file_path, 'r', encoding='utf-8') as f:
+        for i, line in enumerate(f):
+            if i < skip_header:
+                continue
+            parts = [p.strip().strip('"').strip("'") for p in line.strip().split(delimiter)]
+            nums = []
+            for p in parts:
+                if not p:
+                    nums.append(np.nan)
+                    continue
+                try:
+                    p_clean = p.replace(',', '.') if ',' in p and '.' not in p else p
+                    nums.append(float(p_clean))
+                except ValueError:
+                    nums.append(np.nan)
+            if any(not np.isnan(x) for x in nums):
+                rows.append(nums)
+
+    if not rows:
+        return None
+
+    max_len = max(len(r) for r in rows)
+    data = np.array([r + [np.nan] * (max_len - len(r)) for r in rows], dtype=float)
+    data = data[~np.isnan(data).all(axis=1)]
+    return data
+
+def edit_data(data):
+    while True:
+        print(f"\nAktuelle Datenform: {data.shape}")
+        print("Vorschau (erste 10 Zeilen):")
+        preview = data[:10]
+        for i, row in enumerate(preview):
+            print(f"  {i:3d}: {np.round(row, 4)}")
+        if data.shape[0] > 10:
+            print("  ...")
+
+        print("\nOptionen:")
+        print("  1 - Zeile löschen (nach Index)")
+        print("  2 - Wert ändern (Zeile, Spalte)")
+        print("  3 - Alle NaN-Werte durch einen Wert ersetzen")
+        print("  4 - Zeilen mit NaN entfernen")
+        print("  5 - Weiter zur Auswertung")
+        print("  0 - Abbrechen (Originaldaten verwenden)")
+
+        choice = input("\nAuswahl: ").strip()
+
+        if choice == "1":
+            try:
+                idx = int(input("Index der zu löschenden Zeile: "))
+                if 0 <= idx < data.shape[0]:
+                    data = np.delete(data, idx, axis=0)
+                    print("Zeile gelöscht.")
+                else:
+                    print("Ungültiger Index.")
+            except ValueError:
+                print("Bitte eine Zahl eingeben.")
+
+        elif choice == "2":
+            try:
+                r = int(input("Zeilenindex: "))
+                c = int(input("Spaltenindex (0-basiert): "))
+                val = float(input("Neuer Wert: "))
+                if 0 <= r < data.shape[0] and 0 <= c < data.shape[1]:
+                    data[r, c] = val
+                    print("Wert geändert.")
+                else:
+                    print("Index außerhalb des Bereichs.")
+            except ValueError:
+                print("Ungültige Eingabe.")
+
+        elif choice == "3":
+            try:
+                val = float(input("Ersetzungswert für alle NaN: "))
+                data = np.where(np.isnan(data), val, data)
+                print("NaN-Werte ersetzt.")
+            except ValueError:
+                print("Ungültige Zahl.")
+
+        elif choice == "4":
+            before = data.shape[0]
+            data = data[~np.isnan(data).any(axis=1)]
+            print(f"{before - data.shape[0]} Zeilen mit NaN entfernt.")
+
+        elif choice == "5":
+            break
+
+        elif choice == "0":
+            return None
+
+        else:
+            print("Ungültige Auswahl.")
+
+    return data
+
+def plot_combined(data):
+    """Histogramme und Boxplot in einem Fenster."""
+    n_cols = data.shape[1]
+    if n_cols == 0:
+        return
+
+    # Layout: oben Histogramme, unten Boxplot
+    fig = plt.figure(figsize=(5 * n_cols, 8))
+
+    # Histogramme oben
+    for i in range(n_cols):
+        ax = fig.add_subplot(2, n_cols, i + 1)
+        col = data[:, i]
+        col = col[~np.isnan(col)]
+        if len(col) > 0:
+            ax.hist(col, bins=30, edgecolor='black', alpha=0.7, color='steelblue')
+        ax.set_title(f"Histogramm Spalte {i+1}")
+        ax.set_xlabel("Wert")
+        ax.set_ylabel("Häufigkeit")
+        ax.grid(True, alpha=0.3)
+
+    # Boxplot unten (über alle Spalten)
+    ax_box = fig.add_subplot(2, 1, 2)
+    box_data = [data[:, i][~np.isnan(data[:, i])] for i in range(n_cols)]
+    ax_box.boxplot(box_data, labels=[f"Spalte {i+1}" for i in range(n_cols)])
+    ax_box.set_title("Boxplot aller Spalten")
+    ax_box.grid(True, alpha=0.3)
+
+    plt.tight_layout()
+    plt.show()
+
+def analyze_csv(file_path, skip_header=1, plot=True):
+    if not file_path or not file_path.exists():
+        print("Keine gültige Datei ausgewählt oder Datei existiert nicht.")
+        return None
+
+    print(f"Lade Datei: {file_path}\n")
+    data = load_csv_robust(file_path, skip_header=skip_header)
+
+    if data is None or data.size == 0:
+        print("Keine gültigen numerischen Daten gefunden.")
+        return None
+
+    print("\nMöchtest du die Daten vor der Auswertung bearbeiten? (j/n)")
+    if input().strip().lower() in ("j", "ja", "y", "yes"):
+        edited = edit_data(data.copy())
+        if edited is not None:
+            data = edited
+            print("Bearbeitete Daten werden verwendet.")
+        else:
+            print("Originaldaten werden verwendet.")
+
+    print(f"\n=== Auswertung: {file_path.name} ===")
+    print(f"Form: {data.shape}")
+
+    if data.ndim == 1:
+        data = data.reshape(-1, 1)
+
+    means = np.nanmean(data, axis=0)
+    stds = np.nanstd(data, axis=0)
+    mins = np.nanmin(data, axis=0)
+    maxs = np.nanmax(data, axis=0)
+    medians = np.nanmedian(data, axis=0)
+
+    print("\nSpaltenstatistiken:")
+    for i in range(data.shape[1]):
+        print(f"  Spalte {i+1}:")
+        print(f"    Mittelwert : {means[i]:.4f}")
+        print(f"    Std.abw.   : {stds[i]:.4f}")
+        print(f"    Median     : {medians[i]:.4f}")
+        print(f"    Min / Max  : {mins[i]:.4f} / {maxs[i]:.4f}")
+
+    if data.shape[1] > 1:
+        valid = data[~np.isnan(data).any(axis=1)]
+        if valid.shape[0] > 1:
+            corr = np.corrcoef(valid, rowvar=False)
+            print("\nKorrelationsmatrix:")
+            print(np.round(corr, 3))
+
+    if plot and data.shape[0] > 0:
+        plot_combined(data)
+
+        # Scatter-Plot separat (optional, nur bei ≥2 Spalten)
+        if data.shape[1] >= 2:
+            valid = data[~np.isnan(data[:, :2]).any(axis=1)]
+            if valid.shape[0] > 0:
+                plt.figure(figsize=(6, 5))
+                plt.scatter(valid[:, 0], valid[:, 1], alpha=0.6)
+                plt.xlabel("Spalte 1")
+                plt.ylabel("Spalte 2")
+                plt.title("Scatter-Plot")
+                plt.grid(True, alpha=0.3)
+                plt.show()
+
+    return data
+
+if __name__ == "__main__":
+    print("CSV-Datei auswählen...")
+    csv_file = select_csv_file()
+
+    if csv_file:
+        analyze_csv(csv_file)
+    else:
+        print("Keine Datei ausgewählt. Programm beendet.")
